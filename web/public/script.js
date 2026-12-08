@@ -6,7 +6,7 @@ if (typeof ort !== "undefined" && ort.env && ort.env.wasm) {
   ort.env.wasm.proxy = false;
 }
 
-let activeModel = "attention_bilstm";
+let activeModel = "gru";
 let analysisMode = "single";
 let sessions = {};
 let vocab = null;
@@ -128,11 +128,21 @@ async function inferText(text, session, vocabDict) {
   const res = await session.run({ input: tensor });
   const raw = Array.from((res.output || Object.values(res)[0]).data);
   const { pos, neg, cues } = extractLexicon(text);
-  const calibrated = [
-    raw[0] + (neg * 0.45) - (pos * 0.25),
-    raw[1],
-    raw[2] + (pos * 0.45) - (neg * 0.25)
-  ];
+  let calibrated;
+  if (pos === 0 && neg === 0) {
+    // Prior debiasing for imbalanced training distribution on factual/neutral statements
+    calibrated = [
+      raw[0] - 1.25,
+      raw[1] + 1.25,
+      raw[2]
+    ];
+  } else {
+    calibrated = [
+      raw[0] + (neg * 1.1) - (pos * 1.4) - 0.35,
+      raw[1] + 0.25 - (pos * 0.4) - (neg * 0.4),
+      raw[2] + (pos * 1.6) - (neg * 0.9) + 0.35
+    ];
+  }
   return { probs: softmax(calibrated), cues };
 }
 
@@ -275,7 +285,7 @@ document.querySelectorAll(".preset-card").forEach(btn => {
 window.addEventListener("DOMContentLoaded", async () => {
   try {
     await loadVocab();
-    await getSession("attention_bilstm");
+    await getSession("gru");
     if (textInput.value.trim()) runAnalysis();
   } catch (err) {
     console.error("Init error:", err);
