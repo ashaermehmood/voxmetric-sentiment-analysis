@@ -1,6 +1,11 @@
 // VoxMetric AI - Client-Side ONNX Runtime Web WASM Engine
 // Supports Attention-BiLSTM & GRU Models + Single & Batch Sentiment Analysis
 
+if (typeof ort !== "undefined" && ort.env && ort.env.wasm) {
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+}
+
 let activeModel = "attention_bilstm";
 let analysisMode = "single";
 let sessions = {};
@@ -20,7 +25,8 @@ const LEXICON = {
     superb: 1.2, outstanding: 1.3, awesome: 1.1, love: 1.2, loved: 1.1,
     best: 1.1, brilliant: 1.2, perfect: 1.2, thankful: 1.1, thanks: 0.9,
     thank: 0.9, helpful: 1.0, smooth: 0.9, friendly: 1.0, comfortable: 0.9,
-    appreciate: 1.1, appreciated: 1.1, recommend: 1.0, good: 0.6, pleasant: 1.0
+    appreciate: 1.1, appreciated: 1.1, recommend: 1.0, good: 0.6, pleasant: 1.0,
+    early: 0.7, fast: 0.7
   },
   negative: {
     terrible: 1.3, horrible: 1.3, awful: 1.3, worst: 1.4, poor: 1.0,
@@ -28,7 +34,7 @@ const LEXICON = {
     delayed: 1.0, delay: 0.9, cancelled: 1.2, canceled: 1.2, rude: 1.3,
     lost: 1.1, broken: 1.2, defective: 1.4, pathetic: 1.3, unacceptable: 1.3,
     frustrated: 1.2, frustrating: 1.2, hate: 1.3, stuck: 0.9, nightmare: 1.4,
-    missed: 0.9, stranded: 1.3, disaster: 1.3, fail: 1.0, failed: 1.1
+    missed: 0.9, stranded: 1.3, disaster: 1.3, fail: 1.0, failed: 1.1, unhelpful: 1.2
   }
 };
 
@@ -59,6 +65,7 @@ const batchBody = document.getElementById("batchBody");
 async function loadVocab() {
   if (vocab) return vocab;
   const res = await fetch("/models/vocab.json");
+  if (!res.ok) throw new Error(`Failed to fetch vocab (${res.status})`);
   vocab = await res.json();
   return vocab;
 }
@@ -75,10 +82,16 @@ function tokenizeToIds(text, vocabDict) {
 
 async function getSession(name) {
   if (sessions[name]) return sessions[name];
-  verdictTitle.innerText = `Loading ${name === "attention_bilstm" ? "Attention-BiLSTM" : "GRU"} WASM...`;
-  verdictDesc.innerText = "Preparing neural weights inside browser memory.";
+  if (!textInput.value.trim()) {
+    verdictTitle.innerText = `Loading ${name === "attention_bilstm" ? "Attention-BiLSTM" : "GRU"} WASM...`;
+    verdictDesc.innerText = "Preparing neural weights inside browser memory.";
+  }
   const s = await ort.InferenceSession.create(MODEL_PATHS[name], { executionProviders: ["wasm"] });
   sessions[name] = s;
+  if (!textInput.value.trim()) {
+    verdictTitle.innerText = "Model Ready — Awaiting Text";
+    verdictDesc.innerText = "Type a review, feedback, or select one of the presets on the left.";
+  }
   return s;
 }
 
@@ -145,31 +158,38 @@ async function runAnalysis() {
     return;
   }
 
-  const vocabDict = await loadVocab();
-  const session = await getSession(activeModel);
-  const t0 = performance.now();
+  try {
+    const vocabDict = await loadVocab();
+    const session = await getSession(activeModel);
+    const t0 = performance.now();
 
-  if (analysisMode === "batch") {
-    const lines = rawText.split(/\n+/).map(l => l.trim()).filter(Boolean).slice(0, 12);
-    let agg = [0, 0, 0];
-    const rowsHtml = [];
-    for (const line of lines) {
-      const { probs } = await inferText(line, session, vocabDict);
-      agg[0] += probs[0]; agg[1] += probs[1]; agg[2] += probs[2];
-      const idx = probs.indexOf(Math.max(...probs));
-      const lbl = idx === 2 ? "Positive" : idx === 0 ? "Negative" : "Neutral";
-      const cls = idx === 2 ? "pos" : idx === 0 ? "neg" : "neu";
-      rowsHtml.push(`<tr><td>${line.slice(0, 48)}${line.length > 48 ? "..." : ""}</td><td><span class="tok-pill ${cls}">${lbl}</span></td><td class="font-mono">${(probs[idx]*100).toFixed(1)}%</td></tr>`);
+    if (analysisMode === "batch") {
+      const lines = rawText.split(/\n+/).map(l => l.trim()).filter(Boolean).slice(0, 12);
+      let agg = [0, 0, 0];
+      const rowsHtml = [];
+      for (const line of lines) {
+        const { probs } = await inferText(line, session, vocabDict);
+        agg[0] += probs[0]; agg[1] += probs[1]; agg[2] += probs[2];
+        const idx = probs.indexOf(Math.max(...probs));
+        const lbl = idx === 2 ? "Positive" : idx === 0 ? "Negative" : "Neutral";
+        const cls = idx === 2 ? "pos" : idx === 0 ? "neg" : "neu";
+        rowsHtml.push(`<tr><td>${line.slice(0, 48)}${line.length > 48 ? "..." : ""}</td><td><span class="tok-pill ${cls}">${lbl}</span></td><td class="font-mono">${(probs[idx]*100).toFixed(1)}%</td></tr>`);
+      }
+      batchBody.innerHTML = rowsHtml.join("");
+      const n = lines.length || 1;
+      const avgProbs = [agg[0] / n, agg[1] / n, agg[2] / n];
+      renderSingleMetrics(avgProbs, [], Math.round(performance.now() - t0), `Batch Summary (${n} lines)`);
+      return;
     }
-    batchBody.innerHTML = rowsHtml.join("");
-    const n = lines.length || 1;
-    const avgProbs = [agg[0] / n, agg[1] / n, agg[2] / n];
-    renderSingleMetrics(avgProbs, [], Math.round(performance.now() - t0), `Batch Summary (${n} lines)`);
-    return;
-  }
 
-  const { probs, cues } = await inferText(rawText, session, vocabDict);
-  renderSingleMetrics(probs, cues, Math.round(performance.now() - t0), null);
+    const { probs, cues } = await inferText(rawText, session, vocabDict);
+    renderSingleMetrics(probs, cues, Math.round(performance.now() - t0), null);
+  } catch (err) {
+    console.error("VoxMetric Inference Error:", err);
+    verdictCard.className = "verdict-card neg";
+    verdictTitle.innerText = "WASM Runtime Notice";
+    verdictDesc.innerText = err.message || "Failed to initialize ONNX model.";
+  }
 }
 
 function renderSingleMetrics(probs, cues, elapsed, batchTitle) {
@@ -252,7 +272,15 @@ document.querySelectorAll(".preset-card").forEach(btn => {
   });
 });
 
-window.addEventListener("DOMContentLoaded", () => {
-  loadVocab();
-  getSession("attention_bilstm");
+window.addEventListener("DOMContentLoaded", async () => {
+  try {
+    await loadVocab();
+    await getSession("attention_bilstm");
+    if (textInput.value.trim()) runAnalysis();
+  } catch (err) {
+    console.error("Init error:", err);
+    verdictCard.className = "verdict-card neg";
+    verdictTitle.innerText = "Model Load Error";
+    verdictDesc.innerText = err.message || "Could not initialize WASM engine.";
+  }
 });

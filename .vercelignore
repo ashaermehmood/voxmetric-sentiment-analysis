@@ -1,12 +1,7 @@
 temp_slides/
 temp_audio/
 temp_clips/
-dataset/
-models/
+__pycache__/
 .git/
-*.py
-*.md
-*.docx
-*.pdf
-*.pptx
-*.mp4
+/dataset/
+/models/
