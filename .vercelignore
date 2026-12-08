@@ -1,0 +1,12 @@
+temp_slides/
+temp_audio/
+temp_clips/
+dataset/
+models/
+.git/
+*.py
+*.md
+*.docx
+*.pdf
+*.pptx
+*.mp4
